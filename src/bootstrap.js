@@ -312,6 +312,7 @@ async function handleLogin(event) {
     }
     await credential.user.getIdToken(true);
     await refreshAuthState(credential.user);
+    if (state.currentUser) window.navigate(state.currentUser.isAdmin ? 'admin' : 'feed');
   } catch (error) {
     bridge.toast(firebaseMessage(error), 'error');
   }
@@ -326,7 +327,10 @@ async function handleGoogleSignIn() {
   try {
     await setPersistence(auth, browserLocalPersistence);
     const credential = await signInWithPopup(auth, new GoogleAuthProvider());
-    if (credential.user.emailVerified) await refreshAuthState(credential.user);
+    if (credential.user.emailVerified) {
+      await refreshAuthState(credential.user);
+      if (state.currentUser) window.navigate(state.currentUser.isAdmin ? 'admin' : 'feed');
+    }
     else updateStatus();
   } catch (error) {
     bridge.toast(firebaseMessage(error), 'error');

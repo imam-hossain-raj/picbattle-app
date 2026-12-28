@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">PicBattle</string>
+    <string name="title_activity_main">PicBattle</string>
+    <string name="package_name">com.picbattle.app</string>
+    <string name="custom_url_scheme">com.picbattle.app</string>
+</resources>

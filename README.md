@@ -47,6 +47,23 @@ The app does not connect to a real Firebase project until valid web-app configur
 
 After configuring a project and deploying the Functions and security rules, create or sign in to the verified Firebase account `mral3x000@gmail.com`. The app shows an explicit **Set up first administrator** action for that account. The callable verifies the exact email and verified status, claims the one-time `system/firstAdmin` lock transactionally, and assigns the `admin` custom claim with the Admin SDK. It requires no password in source, environment files, or deployment scripts. Only an administrator can later promote or demote other users.
 
+## Android APK
+
+The Android app is a Capacitor wrapper around the same responsive PicBattle interface. The standard Android login form supports email/password sign-in; after Firebase verifies the account's server-side admin role, administrators are sent directly to the control panel. Google sign-in uses a browser popup and may not work inside Android WebView.
+
+For a local build, install Node.js 24.12+, JDK 21, and Android Studio with Android SDK Platform 36 and Build Tools 36.0.0. Then run:
+
+```sh
+npm install
+npm run build
+npx cap add android
+npm run android:sync
+```
+
+Open the generated `android` project in Android Studio and build its debug APK, or run `android\gradlew.bat assembleDebug` on Windows (`./android/gradlew assembleDebug` on macOS/Linux) from the repository root. The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+The **Build Android APK** GitHub Actions workflow also builds a debug APK on pushes to the default branch and can be started manually. Download `picbattle-debug-apk` from the completed workflow run's artifacts. It includes Firebase web configuration only when the repository's Actions variables `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID` are set. These are public client identifiers, not Admin SDK credentials. Without them the APK opens in read-only preview mode. Real sign-in and admin actions also require the selected Firebase project's Authentication setup and deployed Functions/security rules described above; no Firebase project or credentials are bundled here.
+
 ## Build and tests
 
 ```sh
