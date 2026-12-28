@@ -1,0 +1,11 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // All reads and writes go through Cloud Functions, which enforce account
+    // and source-IP blocks. Admin SDK access from trusted Functions bypasses
+    // these client rules.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

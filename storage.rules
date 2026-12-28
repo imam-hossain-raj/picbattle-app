@@ -1,0 +1,10 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Images are uploaded and served by trusted Cloud Functions so every
+    // request can enforce account and source-IP blocks.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
