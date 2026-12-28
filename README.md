@@ -34,7 +34,7 @@ Sign up or sign in with the verified `mral3x000@gmail.com` account. Once PicBatt
 
 The Android app is a Capacitor wrapper around the same responsive interface, with a branded launcher icon and animated opening screen. Firebase Web Authentication and Firestore run in the WebView; Android Firebase configuration and signing SHA-1 are not needed for this email-only flow.
 
-For a local debug build, install JDK 21 and Android SDK Platform 36 / Build Tools 36.0.0, then run:
+For a local debug build, install JDK 21 and Android SDK Platform 37 / Build Tools 37.0.0, then run:
 
 ```sh
 npm install
