@@ -55,6 +55,27 @@
       to { opacity: 1; transform: translate3d(0, 0, 0); }
     }
     .anim-fade { animation: fadeUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    @keyframes launchMark {
+      0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.92); }
+      65% { opacity: 1; transform: translate3d(0, 0, 0) scale(1.04); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+    }
+    @keyframes launchExit {
+      to { opacity: 0; visibility: hidden; }
+    }
+    .launch-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at 50% 42%, #30205f 0, #15112b 36%, #0b0e17 78%);
+      animation: launchExit 0.55s ease 1.35s forwards;
+      pointer-events: none;
+    }
+    .launch-mark { animation: launchMark 0.7s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .launch-lens { animation: lensPulse 1.4s ease-in-out 0.25s infinite alternate; transform-origin: center; }
+    @keyframes lensPulse { to { transform: scale(1.12); opacity: 0.72; } }
     @keyframes popIn {
       0% { transform: scale3d(0.95, 0.95, 1); opacity: 0; }
       100% { transform: scale3d(1, 1, 1); opacity: 1; }
@@ -116,10 +137,26 @@
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
       }
+      .launch-screen { animation: none; visibility: hidden; }
     }
   </style>
 </head>
 <body class="bg-[#F6F7FB] text-slate-900 dark:bg-[#0B0E17] dark:text-slate-100 min-h-screen flex flex-col transition-colors duration-200">
+
+  <div class="launch-screen" aria-hidden="true">
+    <div class="launch-mark flex flex-col items-center gap-3 text-white">
+      <div class="relative grid h-20 w-20 place-items-center rounded-[26px] grad-bg-tri shadow-2xl shadow-fuchsia-500/30">
+        <svg viewBox="0 0 48 48" class="h-11 w-11" fill="none" aria-hidden="true">
+          <path d="M7 16.5A3.5 3.5 0 0 1 10.5 13h5.1l2.2-3h12.4l2.2 3h5.1a3.5 3.5 0 0 1 3.5 3.5v19a3.5 3.5 0 0 1-3.5 3.5h-27A3.5 3.5 0 0 1 7 35.5v-19Z" stroke="white" stroke-width="2.8" stroke-linejoin="round"/>
+          <circle cx="24" cy="25" r="8" stroke="white" stroke-width="2.8"/>
+          <circle class="launch-lens" cx="24" cy="25" r="3.3" fill="#FBCFE8"/>
+          <path d="m35 18 2.5 2.5-2.5 2.5-2.5-2.5L35 18Z" fill="white"/>
+        </svg>
+      </div>
+      <div class="text-2xl font-black tracking-tight">Pic<span class="text-pink-300">Battle</span></div>
+      <div class="text-[10px] font-semibold uppercase tracking-[0.24em] text-white/65">Upload · Challenge · Win</div>
+    </div>
+  </div>
 
   <!-- Top Navigation -->
   <header id="top-nav" class="sticky top-0 z-40 border-b border-slate-200/70 dark:border-slate-800/80 bg-white/85 dark:bg-[#0E1320]/85 glass">
@@ -619,8 +656,17 @@ function ageBadge() {
 }
 function avatarEl(user, size = 'w-9 h-9 text-xs') {
   const initials = (user.displayName || user.username || 'PB').split(' ').map(s => s[0]).join('').slice(0, 2).toUpperCase();
-  if (user.avatarUrl) {
-    return `<img src="${user.avatarUrl}" alt="${escapeHtml(user.displayName)}" class="${size} rounded-full object-cover shrink-0 ring-2 ring-white dark:ring-slate-800" />`;
+  let safeAvatarUrl = '';
+  if (typeof user.avatarUrl === 'string' && user.avatarUrl) {
+    try {
+      const candidate = new URL(user.avatarUrl, window.location.origin);
+      if (candidate.origin === window.location.origin) safeAvatarUrl = candidate.href;
+    } catch {
+      safeAvatarUrl = '';
+    }
+  }
+  if (safeAvatarUrl) {
+    return `<img src="${escapeHtml(safeAvatarUrl)}" alt="${escapeHtml(user.displayName)}" class="${size} rounded-full object-cover shrink-0 ring-2 ring-white dark:ring-slate-800" />`;
   }
   return `<div class="${size} rounded-full flex items-center justify-center font-bold text-white shrink-0 ring-2 ring-white dark:ring-slate-800" style="background:${user.color || '#7547F8'}">${escapeHtml(initials)}</div>`;
 }
@@ -845,6 +891,7 @@ function render() {
   const views = {
     landing: viewLanding,
     signup: viewSignUp,
+    'phone-verification': viewPhoneVerification,
     login: viewLogin,
     feed: viewFeed,
     reels: viewReels,
@@ -1005,27 +1052,22 @@ function viewSignUp() {
           <i data-lucide="user-plus" class="w-6 h-6 text-white"></i>
         </div>
         <h1 class="text-2xl font-extrabold text-slate-900 dark:text-white">Create your PicBattle account</h1>
-        <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">Open to everyone — Upload. Challenge. Vote. Win.</p>
-      </div>
-
-      <button type="button" onclick="handleGoogleSignIn()" class="w-full py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 hover:bg-slate-50 dark:hover:bg-slate-700 font-semibold text-sm flex items-center justify-center gap-2 transition-colors mb-4">
-        <span class="w-4 h-4 rounded-full bg-gradient-to-tr from-blue-500 via-rose-500 to-amber-400 inline-block"></span>
-        Continue with Google
-      </button>
-
-      <div class="relative text-center my-4">
-        <div class="absolute inset-0 flex items-center"><div class="w-full border-t border-slate-200 dark:border-slate-800"></div></div>
-        <span class="relative px-3 bg-white dark:bg-[#131826] text-xs text-slate-400 uppercase font-medium">or sign up with email</span>
+        <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">Create an account with your email and password, then verify your email.</p>
       </div>
 
       <form onsubmit="handleSignUp(event)" class="space-y-4">
         <div>
-          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Username *</label>
-          <input id="su-user" required placeholder="e.g. alex_clicks" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#7547F8]" />
+          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full name *</label>
+          <input id="su-name" type="text" required maxlength="60" autocomplete="name" placeholder="Your name" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#7547F8]" />
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Email Address * <span class="font-normal text-slate-400">(never shown publicly)</span></label>
           <input id="su-email" type="email" required placeholder="you@example.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#7547F8]" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Phone number *</label>
+          <input id="su-phone" type="tel" required autocomplete="tel" inputmode="tel" placeholder="+8801XXXXXXXXX" pattern="\\+[1-9][0-9]{7,14}" title="Use international format, for example +8801XXXXXXXXX" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#7547F8]" />
+          <p class="mt-1 text-[11px] text-slate-500">Stored privately as an unverified contact number. PicBattle does not send an SMS code.</p>
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Password *</label>
@@ -1036,7 +1078,7 @@ function viewSignUp() {
           <span>I agree to the <button type="button" onclick="navigate('privacy')" class="text-[#7547F8] underline">Privacy Policy</button> and <button type="button" onclick="navigate('guidelines')" class="text-[#7547F8] underline">Community Guidelines</button>.</span>
         </label>
         <button type="submit" class="w-full py-3 rounded-xl text-sm font-bold text-white grad-bg shadow-lg shadow-purple-500/25 hover:opacity-95 transition-opacity">
-          Create Account & Verify Email
+          Create Account
         </button>
       </form>
 
@@ -1052,6 +1094,20 @@ function handleSignUp(e) {
   toast('Firebase Authentication is required to create an account.', 'warning');
 }
 
+function viewPhoneVerification() {
+  return `
+  <div class="max-w-lg mx-auto px-4 py-10 anim-fade">
+    <div class="rounded-3xl bg-white dark:bg-[#131826] border border-slate-200/80 dark:border-slate-800 shadow-xl p-6 sm:p-8">
+      <div class="text-center mb-6">
+        <div class="w-12 h-12 rounded-2xl grad-bg mx-auto flex items-center justify-center shadow-lg shadow-purple-500/25 mb-3"><i data-lucide="mail-check" class="w-6 h-6 text-white"></i></div>
+        <h1 class="text-2xl font-extrabold">Verify your email</h1>
+        <p class="text-sm text-slate-500 dark:text-slate-400 mt-2">Open the verification link sent to your inbox, then return to PicBattle.</p>
+      </div>
+      <button type="button" onclick="confirmEmailVerified()" class="w-full rounded-xl grad-bg px-4 py-3 text-sm font-bold text-white">I verified my email</button>
+    </div>
+  </div>`;
+}
+
 // ============================================================
 // 3. LOGIN PAGE
 // ============================================================
@@ -1064,7 +1120,7 @@ function viewLogin() {
           <i data-lucide="log-in" class="w-6 h-6 text-white"></i>
         </div>
         <h1 class="text-2xl font-extrabold">Welcome back</h1>
-        <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">Sign in to join challenges. Administrators open the control panel after authentication.</p>
+        <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">Sign in with your email and password to join challenges.</p>
       </div>
 
       <form onsubmit="handleLogin(event)" class="space-y-4">
@@ -1082,7 +1138,6 @@ function viewLogin() {
         <button type="submit" class="w-full py-3 rounded-xl text-sm font-bold text-white grad-bg shadow-lg shadow-purple-500/25 hover:opacity-95 transition-opacity">Log In</button>
       </form>
 
-      <button type="button" onclick="handleGoogleSignIn()" class="mt-5 w-full py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 font-semibold text-sm">Continue with Google</button>
 
       <p class="text-center text-xs text-slate-500 dark:text-slate-400 mt-5">
         New to PicBattle? <button type="button" onclick="navigate('signup')" class="font-semibold text-[#7547F8] hover:underline">Create an account</button>
@@ -2218,10 +2273,7 @@ function viewSettings() {
         <input type="checkbox" ${u.privacy.showCountry?'checked':''} onchange="setProfilePrivacy('showCountry',this.checked)" class="w-5 h-5 accent-[#7547F8]" />
       </div>
       <div class="p-5 flex items-center justify-between gap-4">
-        <div>
-          <div class="font-bold text-sm">Network address privacy</div>
-          <div class="text-xs text-slate-500">Trusted Firebase Functions store your latest observed network IP for account safety. Only administrators can view it.</div>
-        </div>
+        <div><div class="font-bold text-sm">Network address privacy</div><div class="text-xs text-slate-500">PicBattle does not collect or store your IP address.</div></div>
       </div>
       <div class="p-5 flex items-center justify-between gap-4">
         <div>
@@ -2576,11 +2628,11 @@ function viewPrivacy() {
       <p class="text-sm text-slate-500 mt-1">Effective December 2026 • Clear, human-readable protections.</p>
     </div>
     <div class="rounded-2xl bg-white dark:bg-[#131826] border border-slate-200 dark:border-slate-800 p-6 space-y-5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-      <section><h2 class="font-bold text-slate-900 dark:text-white text-base mb-1">1. Data Minimization</h2><p>Registration uses Firebase Authentication for your email and password and stores your username and optional profile details. PicBattle does not collect a phone number or store your password.</p></section>
-      <section><h2 class="font-bold text-slate-900 dark:text-white text-base mb-1">2. No Public Contact Exposure</h2><p>Your private email address and phone number are never displayed on public profiles, challenge pages, or leaderboards.</p></section>
+      <section><h2 class="font-bold text-slate-900 dark:text-white text-base mb-1">1. Account Data</h2><p>Registration uses Firebase Authentication for your email, password, and display name. The phone number you provide is stored as private, unverified contact information in Firestore. PicBattle never stores your password or displays your phone number publicly. Email verification is sent as a link.</p></section>
+      <section><h2 class="font-bold text-slate-900 dark:text-white text-base mb-1">2. No Public Contact Exposure</h2><p>Your private email address and phone number are not displayed on public profiles, challenge pages, or leaderboards. PicBattle does not verify phone numbers or send SMS messages.</p></section>
       <section><h2 class="font-bold text-slate-900 dark:text-white text-base mb-1">3. Automatic EXIF & GPS Stripping</h2><p>Every uploaded photograph is re-encoded prior to storage to strip camera serial numbers, capture timestamps, and GPS location coordinates so your home or school location is never leaked.</p></section>
       <section><h2 class="font-bold text-slate-900 dark:text-white text-base mb-1">4. Human Review</h2><p>New entries are stored privately and stay hidden from the feed, Reels, and voting until an administrator manually reviews and approves them. PicBattle does not claim to run automated image-safety screening.</p></section>
-      <section><h2 class="font-bold text-slate-900 dark:text-white text-base mb-1">5. Network Address for Account Safety</h2><p>Trusted PicBattle Firebase Functions record only the latest network IP address observed when you use the app. Administrators can view it to investigate abuse and apply account or IP blocks. We do not use an external IP-tracking or geolocation service, and IP records are never available through public profiles or direct client access.</p></section>
+      <section><h2 class="font-bold text-slate-900 dark:text-white text-base mb-1">5. Network Address Privacy</h2><p>PicBattle does not collect, store, or expose IP addresses and does not use external IP-tracking or geolocation services.</p></section>
     </div>
   </div>`;
 }

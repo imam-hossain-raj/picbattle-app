@@ -125,6 +125,9 @@ async function authorize(request, options = {}) {
     if (options.requireVerified && !userRecord.emailVerified) {
       fail('permission-denied', 'Verify your email address before using PicBattle.');
     }
+    if (options.requirePhone && !userRecord.phoneNumber) {
+      fail('failed-precondition', 'Verify your phone number by SMS before using PicBattle.');
+    }
     await db.doc(`privateUsers/${uid}`).set({
       latestIp: ip,
       lastSeenAt: FieldValue.serverTimestamp(),
@@ -395,6 +398,7 @@ async function apiHandler(request) {
   const context = await authorize(request, {
     optional: publicActions.has(action),
     requireVerified: true,
+    requirePhone: true,
     admin: adminActions.has(action),
   });
   const uid = context.uid;
@@ -757,7 +761,7 @@ async function apiHandler(request) {
 exports.picbattleApi = onCall({ timeoutSeconds: 60 }, apiHandler);
 
 exports.bootstrapFirstAdmin = onCall({ timeoutSeconds: 60 }, async request => {
-  const context = await authorize(request, { requireVerified: true });
+  const context = await authorize(request, { requireVerified: true, requirePhone: true });
   if ((context.userRecord.email || '').toLowerCase() !== FIRST_ADMIN_EMAIL) {
     fail('permission-denied', 'This account is not eligible for the first-admin setup.');
   }

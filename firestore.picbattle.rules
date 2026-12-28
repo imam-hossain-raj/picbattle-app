@@ -1,0 +1,349 @@
+// PicBattle-only rules. Merge these match blocks/helpers into the project's
+// live Firestore rules; never deploy this file as the ruleset for shared data.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function pbSignedIn() {
+      return request.auth != null;
+    }
+
+    function pbVerified() {
+      return pbSignedIn()
+        && request.auth.token.email_verified == true;
+    }
+
+    function pbBlocked(uid) {
+      return exists(/databases/$(database)/documents/picbattleBlockedUsers/$(uid));
+    }
+
+    function pbActive() {
+      return pbVerified() && !pbBlocked(request.auth.uid);
+    }
+
+    function pbAdmin() {
+      return pbActive()
+        && exists(/databases/$(database)/documents/picbattleAdminUsers/$(request.auth.uid));
+    }
+
+    function pbFirstAdminBootstrap(uid) {
+      let lockPath = /databases/$(database)/documents/picbattleSystem/firstAdmin;
+      let adminPath = /databases/$(database)/documents/picbattleAdminUsers/$(uid);
+      return pbVerified()
+        && request.auth.uid == uid
+        && request.auth.token.email == 'mral3x000@gmail.com'
+        && !exists(lockPath)
+        && existsAfter(lockPath)
+        && getAfter(lockPath).data.uid == uid
+        && existsAfter(adminPath)
+        && getAfter(adminPath).data.uid == uid;
+    }
+
+    function pbValidPhoto(data) {
+      return data is string
+        && data.size() <= 650000
+        && data.matches('^data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}$');
+    }
+
+    function pbParentPost(postId) {
+      return get(/databases/$(database)/documents/picbattlePosts/$(postId));
+    }
+
+    function pbLikeCountChanged(postId) {
+      let likePath = /databases/$(database)/documents/picbattlePosts/$(postId)/likes/$(request.auth.uid);
+      let before = exists(likePath);
+      let after = existsAfter(likePath);
+      return before != after
+        && request.resource.data.likes == resource.data.likes + (after ? 1 : -1);
+    }
+
+    function pbVoteCountChanged(postId) {
+      let votePath = /databases/$(database)/documents/picbattlePosts/$(postId)/votes/$(request.auth.uid);
+      return !exists(votePath)
+        && existsAfter(votePath)
+        && request.resource.data.votes == resource.data.votes + 1;
+    }
+
+    match /picbattleProfiles/{uid} {
+      allow get, list: if resource.data.isPrivate == false
+        || (pbActive() && request.auth.uid == uid)
+        || pbAdmin();
+      allow create: if pbActive()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly([
+          'uid', 'username', 'displayName', 'avatarUrl', 'wins',
+          'votesReceived', 'entriesCount', 'xp', 'verified',
+          'isPrivate', 'createdAt'
+        ])
+        && request.resource.data.uid == uid
+        && request.resource.data.username is string
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() <= 60
+        && request.resource.data.avatarUrl == ''
+        && request.resource.data.wins == 0
+        && request.resource.data.votesReceived == 0
+        && request.resource.data.entriesCount == 0
+        && request.resource.data.xp == 0
+        && request.resource.data.verified == false
+        && request.resource.data.isPrivate == false
+        && request.resource.data.createdAt == request.time;
+      allow update: if pbActive()
+        && ((request.auth.uid == uid
+              && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['displayName', 'isPrivate'])
+              && request.resource.data.displayName is string
+              && request.resource.data.displayName.size() <= 60
+              && request.resource.data.isPrivate is bool)
+            || (pbAdmin()
+              && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['verified'])
+              && request.resource.data.verified is bool));
+      allow delete: if pbAdmin();
+    }
+
+    match /picbattlePrivateProfiles/{uid} {
+      allow get: if pbActive() && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if pbActive()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly([
+          'uid', 'bio', 'country', 'hobbies', 'privacy', 'updatedAt'
+        ])
+        && request.resource.data.uid == uid
+        && request.resource.data.bio is string
+        && request.resource.data.bio.size() <= 300
+        && request.resource.data.country is string
+        && request.resource.data.country.size() <= 80
+        && request.resource.data.hobbies is list
+        && request.resource.data.hobbies.size() <= 12
+        && request.resource.data.privacy is map
+        && request.resource.data.privacy.keys().hasOnly([
+          'privateProfile', 'showCountry'
+        ])
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if pbActive() && request.auth.uid == uid;
+    }
+
+    match /picbattlePrivateUsers/{uid} {
+      allow get: if pbSignedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if pbSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly([
+          'uid', 'phoneNumber', 'phoneVerified', 'updatedAt'
+        ])
+        && request.resource.data.uid == uid
+        && request.resource.data.phoneNumber is string
+        && request.resource.data.phoneNumber.matches('^\\+[1-9][0-9]{7,14}$')
+        && request.resource.data.phoneVerified == false
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if pbSignedIn() && request.auth.uid == uid;
+    }
+
+    match /picbattleChallenges/{challengeId} {
+      allow read: if true;
+      allow create: if pbAdmin()
+        && request.resource.data.keys().hasOnly([
+          'id', 'title', 'category', 'description', 'startDate',
+          'endDate', 'rules', 'participants', 'status', 'winnerId', 'ageTier'
+        ])
+        && request.resource.data.id == challengeId
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 100
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 1000
+        && request.resource.data.rules is list
+        && request.resource.data.rules.size() <= 8
+        && request.resource.data.status in ['open', 'voting', 'closed'];
+      allow update: if pbAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['open', 'voting', 'closed'];
+      allow delete: if false;
+    }
+
+    match /picbattlePosts/{postId} {
+      allow get, list: if resource.data.status == 'approved'
+        || (pbActive() && resource.data.userId == request.auth.uid)
+        || pbAdmin();
+      allow create: if pbActive()
+        && request.resource.data.keys().hasOnly([
+          'userId', 'username', 'displayName', 'avatarUrl', 'challengeId',
+          'category', 'photoData', 'caption', 'hashtags', 'votes', 'likes',
+          'status', 'createdAt'
+        ])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.username is string
+        && request.resource.data.displayName is string
+        && request.resource.data.challengeId is string
+        && request.resource.data.category is string
+        && pbValidPhoto(request.resource.data.photoData)
+        && request.resource.data.caption is string
+        && request.resource.data.caption.size() > 0
+        && request.resource.data.caption.size() <= 800
+        && request.resource.data.hashtags is list
+        && request.resource.data.hashtags.size() <= 12
+        && request.resource.data.votes == 0
+        && request.resource.data.likes == 0
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && get(/databases/$(database)/documents/picbattleChallenges/$(request.resource.data.challengeId)).data.status == 'open'
+        && get(/databases/$(database)/documents/picbattleChallenges/$(request.resource.data.challengeId)).data.category == request.resource.data.category;
+      allow update: if pbActive()
+        && ((pbAdmin()
+              && resource.data.status == 'pending'
+              && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['status', 'moderatedAt', 'moderatorUid'])
+              && request.resource.data.status in ['approved', 'rejected']
+              && request.resource.data.moderatorUid == request.auth.uid
+              && request.resource.data.moderatedAt == request.time)
+            || (resource.data.status == 'approved'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes'])
+              && pbLikeCountChanged(postId))
+            || (resource.data.status == 'approved'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes'])
+              && pbVoteCountChanged(postId)));
+      allow delete: if pbAdmin()
+        || pbActive() && resource.data.userId == request.auth.uid;
+
+      match /likes/{uid} {
+        allow read: if pbActive() && (request.auth.uid == uid || pbAdmin());
+        allow create: if pbActive()
+          && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['uid', 'createdAt'])
+          && request.resource.data.uid == uid
+          && request.resource.data.createdAt == request.time
+          && pbParentPost(postId).data.status == 'approved'
+          && pbParentPost(postId).data.userId != uid;
+        allow delete: if pbActive() && request.auth.uid == uid;
+        allow update: if false;
+      }
+
+      match /votes/{uid} {
+        allow read: if pbActive() && (request.auth.uid == uid || pbAdmin());
+        allow create: if pbActive()
+          && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['uid', 'createdAt'])
+          && request.resource.data.uid == uid
+          && request.resource.data.createdAt == request.time
+          && pbParentPost(postId).data.status == 'approved'
+          && pbParentPost(postId).data.userId != uid;
+        allow update, delete: if false;
+      }
+
+      match /comments/{commentId} {
+        allow read: if pbParentPost(postId).data.status == 'approved'
+          || pbActive() && pbParentPost(postId).data.userId == request.auth.uid
+          || pbAdmin();
+        allow create: if pbActive()
+          && request.resource.data.keys().hasOnly([
+            'uid', 'username', 'text', 'createdAt'
+          ])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.username is string
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 500
+          && request.resource.data.createdAt == request.time
+          && pbParentPost(postId).data.status == 'approved';
+        allow update, delete: if pbAdmin();
+      }
+    }
+
+    match /picbattleAdminUsers/{uid} {
+      allow get: if pbSignedIn() && request.auth.uid == uid || pbAdmin();
+      allow list: if pbAdmin();
+      allow create: if (pbAdmin()
+          && request.auth.uid != uid
+          && request.resource.data.keys().hasOnly(['uid', 'createdBy', 'createdAt'])
+          && request.resource.data.uid == uid
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time)
+        || (pbFirstAdminBootstrap(uid)
+          && request.resource.data.keys().hasOnly(['uid', 'createdAt'])
+          && request.resource.data.uid == uid
+          && request.resource.data.createdAt == request.time);
+      allow update: if false;
+      allow delete: if pbAdmin() && request.auth.uid != uid;
+    }
+
+    match /picbattleSystem/firstAdmin {
+      allow get: if pbSignedIn();
+      allow create: if pbFirstAdminBootstrap(request.auth.uid)
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == 'mral3x000@gmail.com'
+        && request.resource.data.createdAt == request.time;
+      allow update, delete, list: if false;
+    }
+
+    match /picbattleBlockedUsers/{uid} {
+      allow get: if pbSignedIn() && request.auth.uid == uid || pbAdmin();
+      allow list: if pbAdmin();
+      allow create: if pbAdmin()
+        && request.auth.uid != uid
+        && request.resource.data.keys().hasOnly([
+          'uid', 'reason', 'actorUid', 'createdAt'
+        ])
+        && request.resource.data.uid == uid
+        && request.resource.data.reason is string
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow delete: if pbAdmin() && request.auth.uid != uid;
+      allow update: if false;
+    }
+
+    match /picbattleAppConfig/{documentId} {
+      allow get: if documentId == 'banner';
+      allow list: if pbAdmin();
+      allow create, update: if pbAdmin()
+        && documentId == 'banner'
+        && request.resource.data.keys().hasOnly(['message', 'actorUid', 'updatedAt'])
+        && request.resource.data.message is string
+        && request.resource.data.message.size() <= 240
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if pbAdmin() && documentId == 'banner';
+    }
+
+    match /picbattleAuditLog/{auditId} {
+      allow read: if pbAdmin();
+      allow create: if pbAdmin()
+        && request.resource.data.keys().hasOnly([
+          'actorUid', 'action', 'details', 'createdAt'
+        ])
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.action is string
+        && request.resource.data.action.size() <= 160
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /picbattleFollows/{followId} {
+      allow read: if pbActive()
+        && (resource.data.uid == request.auth.uid || resource.data.targetUid == request.auth.uid);
+      allow create: if pbActive()
+        && request.resource.data.keys().hasOnly(['uid', 'targetUid', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.targetUid is string
+        && request.resource.data.targetUid != request.auth.uid
+        && followId == request.auth.uid + '_' + request.resource.data.targetUid
+        && request.resource.data.createdAt == request.time;
+      allow delete: if pbActive() && resource.data.uid == request.auth.uid;
+      allow update: if false;
+    }
+
+    match /picbattleSavedEntries/{uid}/entries/{postId} {
+      allow read, delete: if pbActive() && request.auth.uid == uid;
+      allow create: if pbActive()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['postId', 'createdAt'])
+        && request.resource.data.postId == postId
+        && request.resource.data.createdAt == request.time
+        && pbParentPost(postId).data.status == 'approved';
+      allow update: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

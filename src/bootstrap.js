@@ -4,18 +4,17 @@ import {
   connectAuthEmulator,
   createUserWithEmailAndPassword,
   getAuth,
-  GoogleAuthProvider,
   onAuthStateChanged,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
   updateProfile,
 } from 'firebase/auth';
-import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
+import { connectFirestoreEmulator, getFirestore } from 'firebase/firestore';
+import { createPicBattleStore } from './firebase-store.js';
 
 const bridge = window.picBattleBridge;
 const state = bridge.state;
@@ -32,20 +31,19 @@ const firebaseConfig = {
   apiKey: env.VITE_FIREBASE_API_KEY,
   authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
   projectId: env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
   messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,
   appId: env.VITE_FIREBASE_APP_ID,
 };
-const configured = Object.values(firebaseConfig).every(value =>
-  typeof value === 'string' && value.length > 0 && !value.startsWith('YOUR_'),
-);
+const configured = ['apiKey', 'authDomain', 'projectId', 'messagingSenderId', 'appId'].every(key => {
+  const value = firebaseConfig[key];
+  return typeof value === 'string' && value.length > 0 && !value.startsWith('YOUR_');
+});
 const statusRoot = document.getElementById('firebase-status-root');
 let app;
 let auth;
-let functions;
-let apiCall;
+let db;
+let store;
 let authLoadVersion = 0;
-let imageLoadVersion = 0;
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;',
@@ -87,23 +85,25 @@ function firebaseMessage(error) {
     'auth/invalid-credential': 'The email or password is not correct.',
     'auth/invalid-email': 'Enter a valid email address.',
     'auth/weak-password': 'Choose a stronger password with at least 6 characters.',
-    'auth/popup-closed-by-user': 'The Google sign-in window was closed before sign-in completed.',
-    'functions/permission-denied': error.message || 'This action is not permitted.',
-    'functions/unauthenticated': 'Sign in with a verified account to continue.',
+    'auth/operation-not-allowed': 'This sign-in method is not enabled for the Firebase project yet.',
+    'auth/unauthorized-domain': 'This app domain is not authorized in Firebase Authentication settings.',
+    'auth/invalid-phone-number': 'Enter a valid phone number in international format, for example +8801XXXXXXXXX.',
+    'permission-denied': error.message || 'This action is not permitted.',
+    'unauthenticated': 'Sign in with a verified account to continue.',
+    'account-blocked': 'This account has been blocked from PicBattle.',
   };
   return messages[error.code] || error.message || 'The Firebase request could not be completed.';
 }
 
 function requireFirebase() {
-  if (!configured || !apiCall || !auth) {
+  if (!configured || !store || !auth) {
     throw new Error('Firebase is not configured. Add the public web-app values described in README.md.');
   }
 }
 
 async function callApi(action, payload = {}) {
   requireFirebase();
-  const result = await apiCall({ action, ...payload });
-  return result.data;
+  return store.api(action, payload);
 }
 
 function makePreviewState() {
@@ -128,7 +128,7 @@ function applyAppData(data, user) {
   state.posts = hasLiveData
     ? data.posts.map(post => ({
       ...post,
-      image: '',
+      image: post.image || post.photoData || '',
       liked: false,
       saved: false,
       comments: [],
@@ -171,7 +171,7 @@ function updateStatus() {
     return;
   }
   if (auth?.currentUser && !auth.currentUser.emailVerified) {
-    showStatus('Verify your email before using PicBattle. Check your inbox, then confirm below.', 'warning', {
+    showStatus('Open the verification link in your email before using PicBattle. Then return here and confirm below.', 'warning', {
       label: 'I verified my email',
       run: confirmEmailVerified,
     });
@@ -193,27 +193,14 @@ function updateStatus() {
     return;
   }
   showStatus(state.currentUser.isAdmin
-    ? 'Signed in with administrator access. User and network controls are enforced by trusted Firebase Functions.'
+    ? 'Signed in with administrator access. Firestore Security Rules enforce account controls; IP moderation is unavailable on the free plan.'
     : 'Signed in. New entries remain private until an administrator reviews them.', 'success');
-}
-
-async function hydrateImages(posts = state.posts) {
-  const version = ++imageLoadVersion;
-  const candidates = posts.filter(post => post.imagePath && !post.image).slice(0, 24);
-  if (!candidates.length) return;
-  const results = await Promise.allSettled(candidates.map(async post => {
-    const result = await callApi('getImage', { postId: post.id });
-    post.image = result.image;
-  }));
-  if (version !== imageLoadVersion) return;
-  const failures = results.filter(result => result.status === 'rejected').length;
-  if (failures) bridge.toast(`${failures} photo${failures === 1 ? '' : 's'} could not be loaded.`, 'warning');
-  bridge.render();
 }
 
 async function refreshAuthState(user) {
   const version = ++authLoadVersion;
   if (!user) {
+    state.emailVerificationPending = false;
     makePreviewState();
     try {
       const data = await callApi('loadApp');
@@ -225,21 +212,21 @@ async function refreshAuthState(user) {
     }
     updateStatus();
     bridge.render();
-    if (state.posts.some(post => post.imagePath)) await hydrateImages();
     return;
   }
 
   if (!user.emailVerified) {
+    state.emailVerificationPending = true;
     state.currentUser = null;
     updateStatus();
     bridge.render();
     return;
   }
 
+  state.emailVerificationPending = false;
   try {
     await callApi('ensureProfile', {
       profile: {
-        username: user.displayName || '',
         displayName: user.displayName || '',
       },
     });
@@ -265,33 +252,34 @@ async function refreshAuthState(user) {
     }
     updateStatus();
     bridge.render();
-    await hydrateImages();
   } catch (error) {
     if (version !== authLoadVersion) return;
     state.currentUser = null;
     showStatus(firebaseMessage(error), 'error');
     bridge.render();
-    if (error.code === 'functions/permission-denied') await signOut(auth);
   }
 }
 
 async function handleSignUp(event) {
   event.preventDefault();
   if (!configured) return bridge.toast('Firebase is not configured yet.', 'warning');
-  const username = document.getElementById('su-user').value.trim().toLowerCase();
+  const displayName = document.getElementById('su-name').value.trim();
   const email = document.getElementById('su-email').value.trim();
+  const phoneNumber = document.getElementById('su-phone').value.trim();
   const password = document.getElementById('su-pass').value;
-  if (!/^[a-z0-9_]{3,24}$/.test(username)) {
-    return bridge.toast('Use 3–24 lowercase letters, numbers, or underscores for your username.', 'error');
+  if (!displayName) return bridge.toast('Enter your name.', 'error');
+  if (!/^\+[1-9]\d{7,14}$/.test(phoneNumber)) {
+    return bridge.toast('Enter your phone number in international format, for example +8801XXXXXXXXX.', 'error');
   }
   try {
     await setPersistence(auth, browserLocalPersistence);
     const credential = await createUserWithEmailAndPassword(auth, email, password);
-    await updateProfile(credential.user, { displayName: username });
-    await sendEmailVerification(credential.user);
-    await signOut(auth);
-    bridge.toast('Account created. Verify your email before signing in.', 'success');
-    window.navigate('login');
+    await updateProfile(credential.user, { displayName });
+    await callApi('savePhoneNumber', { phoneNumber });
+    await sendEmailVerification(auth.currentUser);
+    state.emailVerificationPending = true;
+    bridge.toast('Account created. Verify your email using the link in your inbox. Your contact phone is private and unverified.', 'success');
+    updateStatus();
   } catch (error) {
     bridge.toast(firebaseMessage(error), 'error');
   }
@@ -313,25 +301,6 @@ async function handleLogin(event) {
     await credential.user.getIdToken(true);
     await refreshAuthState(credential.user);
     if (state.currentUser) window.navigate(state.currentUser.isAdmin ? 'admin' : 'feed');
-  } catch (error) {
-    bridge.toast(firebaseMessage(error), 'error');
-  }
-}
-
-async function handleGoogleSignIn() {
-  if (!configured) return bridge.toast('Firebase is not configured yet.', 'warning');
-  if (state.route === 'signup') {
-    const terms = document.querySelector('#signup-terms');
-    if (terms && !terms.checked) return bridge.toast('Agree to the Privacy Policy and Community Guidelines first.', 'warning');
-  }
-  try {
-    await setPersistence(auth, browserLocalPersistence);
-    const credential = await signInWithPopup(auth, new GoogleAuthProvider());
-    if (credential.user.emailVerified) {
-      await refreshAuthState(credential.user);
-      if (state.currentUser) window.navigate(state.currentUser.isAdmin ? 'admin' : 'feed');
-    }
-    else updateStatus();
   } catch (error) {
     bridge.toast(firebaseMessage(error), 'error');
   }
@@ -378,9 +347,7 @@ async function signOutPicBattle() {
 
 async function bootstrapFirstAdmin() {
   try {
-    const bootstrapCall = httpsCallable(functions, 'bootstrapFirstAdmin');
-    await bootstrapCall({});
-    await auth.currentUser.getIdToken(true);
+    await callApi('bootstrapFirstAdmin');
     await refreshAuthState(auth.currentUser);
     bridge.toast('First administrator setup completed.', 'success');
   } catch (error) {
@@ -395,10 +362,9 @@ async function loadAdminData() {
     const existing = new Set(state.posts.map(post => post.id));
     const pending = state.adminData.pendingPosts
       .filter(post => !existing.has(post.id))
-      .map(post => ({ ...post, image: '', comments: [] }));
+      .map(post => ({ ...post, comments: [] }));
     state.posts.unshift(...pending);
     bridge.render();
-    await hydrateImages(pending);
   } catch (error) {
     bridge.toast(firebaseMessage(error), 'error');
   }
@@ -413,7 +379,7 @@ const adminTabs = [
 
 function renderAdmin() {
   if (!state.currentUser?.isAdmin) {
-    return `<div class="mx-auto max-w-3xl px-4 py-16 text-center"><h1 class="text-2xl font-extrabold">Administrator access required</h1><p class="mt-2 text-sm text-slate-500">Roles are verified by Firebase Functions, not by this page.</p></div>`;
+    return `<div class="mx-auto max-w-3xl px-4 py-16 text-center"><h1 class="text-2xl font-extrabold">Administrator access required</h1><p class="mt-2 text-sm text-slate-500">Roles are checked against Firebase Security Rules.</p></div>`;
   }
   const data = state.adminData;
   const tab = state.adminTab || 'moderation';
@@ -426,26 +392,19 @@ function renderAdmin() {
   }
   const content = tab === 'users' ? `
     <section class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#131826]">
-      <div><h2 class="font-extrabold">User access</h2><p class="mt-1 text-xs text-slate-500">Latest observed IP only. Addresses are captured by Firebase Functions and visible only to administrators.</p></div>
-      <div class="overflow-x-auto"><table class="w-full min-w-[780px] text-left text-xs">
-        <thead class="text-slate-400"><tr><th class="p-2">Account</th><th class="p-2">Status</th><th class="p-2">Role</th><th class="p-2">Latest IP</th><th class="p-2">Actions</th></tr></thead>
+      <div><h2 class="font-extrabold">User access</h2><p class="mt-1 text-xs text-slate-500">Manage PicBattle accounts and administrator access. IP collection and blocking are not available on the Firebase Spark plan.</p></div>
+      <div class="overflow-x-auto"><table class="w-full min-w-[620px] text-left text-xs">
+        <thead class="text-slate-400"><tr><th class="p-2">Account</th><th class="p-2">Status</th><th class="p-2">Role</th><th class="p-2">Actions</th></tr></thead>
         <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${data.users.map(user => `
           <tr><td class="p-2"><strong>${escapeHtml(user.displayName)}</strong><div class="text-slate-500">${escapeHtml(user.email || user.username)}</div></td>
           <td class="p-2">${user.disabled ? 'Suspended' : 'Active'}</td>
           <td class="p-2">${user.isAdmin ? 'Admin' : 'Member'}</td>
-          <td class="p-2 font-mono">${escapeHtml(user.latestIp || 'Not observed yet')}${user.lastSeenAt ? `<div class="font-sans text-slate-400">${escapeHtml(new Date(user.lastSeenAt).toLocaleString())}</div>` : ''}</td>
           <td class="space-x-1 whitespace-nowrap p-2">
             ${user.uid !== state.currentUser.uid ? `<button type="button" onclick="adminSetUserStatus('${escapeHtml(user.uid)}',${!user.disabled})" class="rounded-lg border px-2 py-1">${user.disabled ? 'Restore' : 'Suspend'}</button>` : ''}
             ${user.uid !== state.currentUser.uid ? `<button type="button" onclick="adminSetRole('${escapeHtml(user.uid)}',${!user.isAdmin})" class="rounded-lg border px-2 py-1">${user.isAdmin ? 'Remove admin' : 'Make admin'}</button>` : '<span class="text-slate-400">You</span>'}
-            ${user.latestIp ? `<button type="button" onclick="adminSetIpBlocked('${escapeHtml(user.latestIp)}',true)" class="rounded-lg border border-rose-300 px-2 py-1 text-rose-700">Block IP</button>` : ''}
           </td></tr>`).join('')}</tbody>
       </table></div>
-      <form onsubmit="adminBlockIpFromForm(event)" class="flex flex-wrap gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
-        <input id="admin-ip-input" required placeholder="IPv4 or IPv6 address" class="min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900" />
-        <input id="admin-ip-reason" placeholder="Reason (optional)" class="min-w-[180px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900" />
-        <button class="rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white">Block IP</button>
-      </form>
-      <div class="space-y-2">${data.blockedIps.map(block => `<div class="flex items-center justify-between gap-3 rounded-xl bg-rose-50 p-3 text-xs dark:bg-rose-950/30"><span class="font-mono">${escapeHtml(block.ip)} ${block.reason ? `· ${escapeHtml(block.reason)}` : ''}</span><button type="button" onclick="adminSetIpBlocked('${escapeHtml(block.ip)}',false)" class="font-bold text-rose-700 underline">Unblock</button></div>`).join('') || '<p class="text-xs text-slate-500">No blocked IP addresses.</p>'}</div>
+      <div class="border-t border-slate-100 pt-4 dark:border-slate-800"><h3 class="font-bold">Blocked accounts</h3>${data.blockedUsers.map(block => `<p class="mt-2 text-xs text-slate-500">@${escapeHtml(block.username || block.uid)} · ${escapeHtml(block.reason)}</p>`).join('') || '<p class="mt-2 text-xs text-slate-500">No blocked accounts.</p>'}</div>
     </section>` : tab === 'moderation' ? `
     <section class="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#131826]">
       <div><h2 class="font-extrabold">Private review queue (${data.pendingPosts.length})</h2><p class="mt-1 text-xs text-slate-500">Entries are not public until you manually approve them.</p></div>
@@ -474,7 +433,7 @@ function renderAdmin() {
       <h2 class="font-extrabold">Site announcement</h2><p class="text-xs text-slate-500">Shown across the app to every visitor.</p>
       <form onsubmit="adminSetBanner(event)" class="flex flex-wrap gap-2"><input id="admin-broadcast-msg" maxlength="240" value="${escapeHtml(state.globalBanner)}" placeholder="Announcement" class="min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900" /><button class="rounded-xl grad-bg px-4 py-2 text-sm font-bold text-white">Publish</button>      <button type="button" onclick="adminSetBanner(null,true)" class="rounded-xl border px-4 py-2 text-sm font-bold">Clear</button></form>
     </section>`;
-  return `<div class="mx-auto max-w-7xl space-y-5 px-4 py-8 anim-fade"><div class="rounded-3xl grad-bg-tri p-6 text-white"><div class="text-xs font-bold uppercase">PicBattle moderation command center</div><h1 class="mt-1 text-3xl font-black">Admin dashboard</h1><p class="mt-2 text-sm">Server-verified moderation, account controls, and network blocks.</p><div class="mt-4 flex flex-wrap gap-4 text-sm"><span>${data.users.length} accounts</span><span>${data.pendingPosts.length} awaiting review</span><span>${data.blockedIps.length} blocked IPs</span></div></div><nav class="flex gap-2 overflow-x-auto">${tabBar}</nav>${content}</div>`;
+  return `<div class="mx-auto max-w-7xl space-y-5 px-4 py-8 anim-fade"><div class="rounded-3xl grad-bg-tri p-6 text-white"><div class="text-xs font-bold uppercase">PicBattle moderation command center</div><h1 class="mt-1 text-3xl font-black">Admin dashboard</h1><p class="mt-2 text-sm">Firestore-enforced moderation and account controls.</p><div class="mt-4 flex flex-wrap gap-4 text-sm"><span>${data.users.length} accounts</span><span>${data.pendingPosts.length} awaiting review</span><span>${data.blockedUsers.length} blocked accounts</span></div></div><nav class="flex gap-2 overflow-x-auto">${tabBar}</nav>${content}</div>`;
 }
 
 async function refreshAdmin() {
@@ -501,23 +460,6 @@ async function adminSetRole(uid, admin) {
   } catch (error) {
     bridge.toast(firebaseMessage(error), 'error');
   }
-}
-
-async function adminSetIpBlocked(ip, blocked, reason = '') {
-  try {
-    await callApi('setIpBlock', { ip, blocked, reason });
-    bridge.toast(blocked ? 'IP address blocked.' : 'IP address unblocked.', 'success');
-    await refreshAdmin();
-  } catch (error) {
-    bridge.toast(firebaseMessage(error), 'error');
-  }
-}
-
-async function adminBlockIpFromForm(event) {
-  event.preventDefault();
-  const ip = document.getElementById('admin-ip-input').value.trim();
-  const reason = document.getElementById('admin-ip-reason').value.trim();
-  await adminSetIpBlocked(ip, true, reason);
 }
 
 async function adminModeratePost(postId, approved) {
@@ -641,14 +583,12 @@ async function requireLiveEntry(postId, action) {
 
 window.handleSignUp = handleSignUp;
 window.handleLogin = handleLogin;
-window.handleGoogleSignIn = handleGoogleSignIn;
+window.confirmEmailVerified = confirmEmailVerified;
 window.sendPasswordReset = sendPasswordReset;
 window.signOutPicBattle = signOutPicBattle;
 window.bootstrapFirstAdmin = bootstrapFirstAdmin;
 window.adminSetUserStatus = adminSetUserStatus;
 window.adminSetRole = adminSetRole;
-window.adminSetIpBlocked = adminSetIpBlocked;
-window.adminBlockIpFromForm = adminBlockIpFromForm;
 window.adminModeratePost = adminModeratePost;
 window.adminCreateChallenge = adminCreateChallenge;
 window.adminSetChallengeStatus = adminSetChallengeStatus;
@@ -846,11 +786,11 @@ window.openPasswordReset = function openFirebasePasswordReset() {
 if (configured) {
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
-  functions = getFunctions(app, env.VITE_FIREBASE_FUNCTIONS_REGION || 'us-central1');
-  apiCall = httpsCallable(functions, 'picbattleApi');
+  db = getFirestore(app);
+  store = createPicBattleStore(db, auth);
   if (env.VITE_USE_FIREBASE_EMULATORS === 'true') {
-    connectFunctionsEmulator(functions, '127.0.0.1', 5001);
     connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+    connectFirestoreEmulator(db, '127.0.0.1', 8080);
   }
   onAuthStateChanged(auth, user => void refreshAuthState(user));
 } else {
