@@ -38,10 +38,14 @@ service cloud.firestore {
         && getAfter(adminPath).data.uid == uid;
     }
 
-    function pbValidPhoto(data) {
+    function pbValidMedia(data, mediaType) {
       return data is string
-        && data.size() <= 650000
-        && data.matches('^data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}$');
+        && ((mediaType == 'image'
+            && data.size() <= 650000
+            && data.matches('^data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}$'))
+          || (mediaType == 'video'
+            && data.size() <= 450000
+            && data.matches('^data:video/(mp4|webm);base64,[A-Za-z0-9+/]+={0,2}$'));
     }
 
     function pbParentPost(postId) {
@@ -167,7 +171,7 @@ service cloud.firestore {
       allow create: if pbActive()
         && request.resource.data.keys().hasOnly([
           'userId', 'username', 'displayName', 'avatarUrl', 'challengeId',
-          'category', 'photoData', 'caption', 'hashtags', 'votes', 'likes',
+          'category', 'photoData', 'mediaType', 'caption', 'hashtags', 'votes', 'likes',
           'status', 'createdAt'
         ])
         && request.resource.data.userId == request.auth.uid
@@ -175,7 +179,7 @@ service cloud.firestore {
         && request.resource.data.displayName is string
         && request.resource.data.challengeId is string
         && request.resource.data.category is string
-        && pbValidPhoto(request.resource.data.photoData)
+        && pbValidMedia(request.resource.data.photoData, request.resource.data.mediaType)
         && request.resource.data.caption is string
         && request.resource.data.caption.size() > 0
         && request.resource.data.caption.size() <= 800

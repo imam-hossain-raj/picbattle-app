@@ -11,7 +11,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "android:sync": "cap sync android",
-    "test": "node --test tests/avatar-security.test.js functions/test/security.test.js"
+    "test": "node --test tests/avatar-security.test.js tests/phone-number.test.js tests/media-validation.test.js tests/country-codes.test.js functions/test/security.test.js"
   },
   "dependencies": {
     "@capacitor/android": "^9.0.0",

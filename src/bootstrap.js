@@ -15,12 +15,12 @@ import {
 } from 'firebase/auth';
 import { connectFirestoreEmulator, getFirestore } from 'firebase/firestore';
 import { createPicBattleStore } from './firebase-store.js';
+import countryCodes from './country-codes.json';
+import { normalizePhoneNumber } from './phone-number.js';
 
 const bridge = window.picBattleBridge;
 const state = bridge.state;
-const previewUsers = state.users.slice();
-const previewPosts = state.posts.slice();
-const previewChallenges = state.challenges.slice();
+const pendingPhoneStorageKey = uid => `picbattle_pending_phone_${uid}`;
 const categories = [
   'Nature Photography', 'Street Photography', 'Food Photography',
   'Fashion & Style', 'Pets', 'Architecture', 'Travel',
@@ -44,6 +44,7 @@ let auth;
 let db;
 let store;
 let authLoadVersion = 0;
+let selectedPhoneCountry = countryCodes.find(country => country.code === 'BD');
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;',
@@ -80,6 +81,9 @@ function showStatus(message, tone = 'info', action = null) {
 }
 
 function firebaseMessage(error) {
+  if (error.code === 'permission-denied' && /missing or insufficient permissions/i.test(error.message || '')) {
+    return 'Firebase Firestore denied this request. The live rules must include PicBattle’s collection rules, merged with the existing shared project rules.';
+  }
   const messages = {
     'auth/email-already-in-use': 'That email already has an account. Sign in instead.',
     'auth/invalid-credential': 'The email or password is not correct.',
@@ -95,6 +99,53 @@ function firebaseMessage(error) {
   return messages[error.code] || error.message || 'The Firebase request could not be completed.';
 }
 
+function renderPhoneCountries(query = '') {
+  const options = document.getElementById('phone-country-options');
+  if (!options) return;
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const matches = countryCodes
+    .filter(country => `${country.name} ${country.code} ${country.dialCode}`.toLocaleLowerCase().includes(normalizedQuery))
+    .sort((left, right) => left.name.localeCompare(right.name));
+  options.innerHTML = matches.length
+    ? matches.map(country => `<button type="button" role="option" onclick="selectPhoneCountry('${country.code}')" class="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-purple-50 dark:hover:bg-slate-800"><span class="text-lg">${country.flag}</span><span class="min-w-0 flex-1 truncate">${escapeHtml(country.name)}</span><span class="text-slate-500">${escapeHtml(country.dialCode)}</span></button>`).join('')
+    : '<p class="px-3 py-4 text-center text-sm text-slate-500">No matching countries.</p>';
+}
+
+window.togglePhoneCountryPicker = function togglePhoneCountryPicker() {
+  const picker = document.getElementById('phone-country-picker');
+  const button = document.getElementById('phone-country-button');
+  if (!picker || !button) return;
+  const opening = picker.classList.contains('hidden');
+  picker.classList.toggle('hidden', !opening);
+  button.setAttribute('aria-expanded', String(opening));
+  if (opening) {
+    renderPhoneCountries();
+    document.getElementById('phone-country-search')?.focus();
+  }
+};
+
+window.filterPhoneCountries = renderPhoneCountries;
+window.selectPhoneCountry = function selectPhoneCountry(code) {
+  const country = countryCodes.find(item => item.code === code);
+  if (!country) return;
+  selectedPhoneCountry = country;
+  document.getElementById('phone-country-flag').textContent = country.flag;
+  document.getElementById('phone-country-dial-code').textContent = country.dialCode;
+  document.getElementById('phone-country-button').setAttribute('aria-label', `${country.name} ${country.dialCode}`);
+  document.getElementById('phone-country-picker').classList.add('hidden');
+  document.getElementById('phone-country-button').setAttribute('aria-expanded', 'false');
+  document.getElementById('su-phone')?.focus();
+};
+
+document.addEventListener('click', event => {
+  const picker = document.getElementById('phone-country-picker');
+  const button = document.getElementById('phone-country-button');
+  if (picker && button && !picker.contains(event.target) && !button.contains(event.target)) {
+    picker.classList.add('hidden');
+    button.setAttribute('aria-expanded', 'false');
+  }
+});
+
 function requireFirebase() {
   if (!configured || !store || !auth) {
     throw new Error('Firebase is not configured. Add the public web-app values described in README.md.');
@@ -107,44 +158,35 @@ async function callApi(action, payload = {}) {
 }
 
 function makePreviewState() {
-  state.previewMode = true;
-  state.users = previewUsers.slice();
-  state.posts = previewPosts.slice();
-  state.challenges = previewChallenges.slice();
+  state.previewMode = false;
+  state.users = [];
+  state.posts = [];
+  state.challenges = [];
+  state.notifications = [];
   state.currentUser = null;
   state.adminData = null;
 }
 
 function applyAppData(data, user) {
-  const coverById = new Map(previewChallenges.map(challenge => [challenge.id, challenge.cover]));
-  const hasLiveData = data.challenges.length > 0 || data.posts.length > 0;
-  state.previewMode = !hasLiveData;
-  state.challenges = hasLiveData
-    ? data.challenges.map(challenge => ({
-      ...challenge,
-      cover: coverById.get(challenge.id) || previewChallenges[0]?.cover || '',
-    }))
-    : previewChallenges.slice();
-  state.posts = hasLiveData
-    ? data.posts.map(post => ({
-      ...post,
-      image: post.image || post.photoData || '',
-      liked: false,
-      saved: false,
-      comments: [],
-    }))
-    : previewPosts.slice();
+  state.previewMode = false;
+  state.challenges = data.challenges.map(challenge => ({ ...challenge, cover: challenge.cover || '' }));
+  state.posts = data.posts.map(post => ({
+    ...post,
+    image: post.image || post.photoData || '',
+    mediaType: post.mediaType || 'image',
+    liked: false,
+    saved: false,
+    comments: [],
+  }));
   state.votePair = null;
-  state.users = hasLiveData
-    ? data.users.map(profile => ({
-      ...profile,
-      color: '#7547F8',
-      ageGroup: 'all',
-      badges: profile.verified ? ['Verified Creator'] : [],
-    }))
-    : previewUsers.slice();
+  state.users = data.users.map(profile => ({
+    ...profile,
+    color: '#7547F8',
+    ageGroup: 'all',
+    badges: profile.verified ? ['Verified Creator'] : [],
+  }));
   state.globalBanner = data.banner || '';
-  if (hasLiveData) state.notifications = [];
+  state.notifications = data.notifications || [];
   state.adminData = null;
   if (data.profile && user) {
     const profile = {
@@ -163,15 +205,19 @@ function applyAppData(data, user) {
     if (existingIndex >= 0) state.users[existingIndex] = profile;
     else state.users.unshift(profile);
   }
+  if (user && ['landing', 'login', 'signup', 'phone-verification'].includes(state.route)) {
+    state.route = 'feed';
+  }
 }
 
 function updateStatus() {
   if (!configured) {
-    showStatus('Firebase is not configured. You are viewing read-only sample content; sign-in, uploads, voting, and admin controls are disabled until setup is complete.', 'warning');
+    showStatus('Firebase is not configured yet. Sign-in and community features are unavailable until the Firebase project settings are added.', 'warning');
     return;
   }
   if (auth?.currentUser && !auth.currentUser.emailVerified) {
-    showStatus('Open the verification link in your email before using PicBattle. Then return here and confirm below.', 'warning', {
+    const phoneError = state.phoneSaveError ? ` Phone storage also needs a Firestore rules update: ${state.phoneSaveError}` : '';
+    showStatus(`Open the verification link in your email before using PicBattle. Then return here and confirm below.${phoneError}`, 'warning', {
       label: 'I verified my email',
       run: confirmEmailVerified,
     });
@@ -182,10 +228,6 @@ function updateStatus() {
       label: 'Set up first administrator',
       run: bootstrapFirstAdmin,
     });
-    return;
-  }
-  if (state.previewMode) {
-    showStatus('Firebase is connected, but this project has no published challenges or entries yet. The sample gallery below is read-only.', 'info');
     return;
   }
   if (!state.currentUser) {
@@ -201,6 +243,7 @@ async function refreshAuthState(user) {
   const version = ++authLoadVersion;
   if (!user) {
     state.emailVerificationPending = false;
+    state.phoneSaveError = '';
     makePreviewState();
     try {
       const data = await callApi('loadApp');
@@ -230,26 +273,15 @@ async function refreshAuthState(user) {
         displayName: user.displayName || '',
       },
     });
-    let data = await callApi('loadApp');
+    const pendingPhone = sessionStorage.getItem(pendingPhoneStorageKey(user.uid));
+    if (pendingPhone) {
+      await callApi('savePhoneNumber', { phoneNumber: pendingPhone });
+      sessionStorage.removeItem(pendingPhoneStorageKey(user.uid));
+      state.phoneSaveError = '';
+    }
+    const data = await callApi('loadApp');
     if (version !== authLoadVersion) return;
     applyAppData(data, user);
-    if (data.isAdmin && data.challenges.length === 0) {
-      await callApi('seedDefaults', {
-        challenges: previewChallenges.map(challenge => ({
-          id: challenge.id,
-          title: challenge.title,
-          category: challenge.category,
-          description: challenge.description,
-          startDate: challenge.startDate,
-          endDate: challenge.endDate,
-          rules: challenge.rules,
-          status: challenge.status,
-        })),
-      });
-      data = await callApi('loadApp');
-      if (version !== authLoadVersion) return;
-      applyAppData(data, user);
-    }
     updateStatus();
     bridge.render();
   } catch (error) {
@@ -265,21 +297,35 @@ async function handleSignUp(event) {
   if (!configured) return bridge.toast('Firebase is not configured yet.', 'warning');
   const displayName = document.getElementById('su-name').value.trim();
   const email = document.getElementById('su-email').value.trim();
-  const phoneNumber = document.getElementById('su-phone').value.trim();
+  const phoneNumber = normalizePhoneNumber(
+    document.getElementById('su-phone').value,
+    selectedPhoneCountry?.dialCode,
+  );
   const password = document.getElementById('su-pass').value;
   if (!displayName) return bridge.toast('Enter your name.', 'error');
-  if (!/^\+[1-9]\d{7,14}$/.test(phoneNumber)) {
-    return bridge.toast('Enter your phone number in international format, for example +8801XXXXXXXXX.', 'error');
-  }
+  if (!phoneNumber) return bridge.toast('Enter a valid phone number for the selected country.', 'error');
   try {
     await setPersistence(auth, browserLocalPersistence);
     const credential = await createUserWithEmailAndPassword(auth, email, password);
     await updateProfile(credential.user, { displayName });
-    await callApi('savePhoneNumber', { phoneNumber });
     await sendEmailVerification(auth.currentUser);
     state.emailVerificationPending = true;
-    bridge.toast('Account created. Verify your email using the link in your inbox. Your contact phone is private and unverified.', 'success');
+    try {
+      sessionStorage.setItem(pendingPhoneStorageKey(credential.user.uid), phoneNumber);
+      await callApi('savePhoneNumber', { phoneNumber });
+      sessionStorage.removeItem(pendingPhoneStorageKey(credential.user.uid));
+      state.phoneSaveError = '';
+    } catch (error) {
+      state.phoneSaveError = firebaseMessage(error);
+    }
+    state.route = 'phone-verification';
+    bridge.render();
     updateStatus();
+    if (state.phoneSaveError) {
+      bridge.toast(`Verification email sent. Your phone was not saved: ${state.phoneSaveError}`, 'warning');
+      return;
+    }
+    bridge.toast('Account created. Verify your email using the link in your inbox. Your contact phone is private and unverified.', 'success');
   } catch (error) {
     bridge.toast(firebaseMessage(error), 'error');
   }
@@ -316,6 +362,12 @@ async function confirmEmailVerified() {
       return;
     }
     await auth.currentUser.getIdToken(true);
+    const pendingPhone = sessionStorage.getItem(pendingPhoneStorageKey(auth.currentUser.uid));
+    if (pendingPhone) {
+      await callApi('savePhoneNumber', { phoneNumber: pendingPhone });
+      sessionStorage.removeItem(pendingPhoneStorageKey(auth.currentUser.uid));
+      state.phoneSaveError = '';
+    }
     await refreshAuthState(auth.currentUser);
   } catch (error) {
     bridge.toast(firebaseMessage(error), 'error');
@@ -411,7 +463,7 @@ function renderAdmin() {
       ${data.pendingPosts.map(post => {
         const owner = data.users.find(user => user.uid === post.userId);
         return `<article class="flex flex-col gap-4 rounded-xl border border-amber-200 p-4 sm:flex-row dark:border-amber-900/50">
-          ${post.image ? `<img src="${post.image}" alt="Entry awaiting review" class="h-40 w-full rounded-lg object-cover sm:w-44" />` : '<div class="h-40 w-full rounded-lg bg-slate-100 sm:w-44 dark:bg-slate-800"></div>'}
+          ${post.image ? (post.mediaType === 'video' ? `<video src="${post.image}" controls playsinline preload="metadata" class="h-40 w-full rounded-lg object-cover sm:w-44"></video>` : `<img src="${post.image}" alt="Entry awaiting review" class="h-40 w-full rounded-lg object-cover sm:w-44" />`) : '<div class="h-40 w-full rounded-lg bg-slate-100 sm:w-44 dark:bg-slate-800"></div>'}
           <div class="min-w-0 flex-1"><strong>${escapeHtml(owner?.username || 'Creator')}</strong><p class="mt-1 text-sm">${escapeHtml(post.caption)}</p><p class="mt-2 text-xs text-slate-500">${escapeHtml(post.category || '')}</p>
             <div class="mt-4 flex gap-2"><button type="button" onclick="adminModeratePost('${escapeHtml(post.id)}',true)" class="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white">Approve</button><button type="button" onclick="adminModeratePost('${escapeHtml(post.id)}',false)" class="rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white">Reject</button></div>
           </div></article>`;
@@ -551,11 +603,13 @@ async function publishUpload(event) {
       caption,
       hashtags: draft.hashtags.split(/\s+/).filter(Boolean),
       imageDataUrl: draft.processedDataUrl,
+      mediaType: draft.mediaType,
     });
     const post = { ...result.post, liked: false, saved: false, comments: [] };
     state.posts.unshift(post);
     state.currentUser.entriesCount += 1;
     draft.rawImg = null;
+    draft.mediaType = 'image';
     draft.processedDataUrl = null;
     draft.caption = '';
     draft.fileName = '';
@@ -571,7 +625,7 @@ async function publishUpload(event) {
 async function requireLiveEntry(postId, action) {
   const post = state.posts.find(item => item.id === postId);
   if (!post?.imagePath) {
-    bridge.toast('Sample gallery entries are read-only. Sign in and use a live entry instead.', 'info');
+    bridge.toast('This entry is not stored in PicBattle.', 'info');
     return null;
   }
   if (!state.currentUser) {
@@ -599,7 +653,7 @@ window.viewAdmin = renderAdmin;
 
 const originalNavigate = window.navigate;
 window.navigate = function navigateWithAuth(route, params = {}) {
-  const needsAuth = ['upload', 'vote', 'profile', 'settings', 'notifications'];
+  const needsAuth = ['feed', 'reels', 'explore', 'challenge', 'upload', 'vote', 'profile', 'leaderboard', 'settings', 'notifications'];
   if (route === 'admin' && !state.currentUser?.isAdmin) {
     bridge.toast(state.currentUser ? 'Administrator access is required.' : 'Sign in with an administrator account.', 'error');
     route = state.currentUser ? 'feed' : 'login';
@@ -673,7 +727,7 @@ window.toggleFollow = async function toggleFollowLive(uid) {
 window.deletePost = async function deleteLivePost(postId) {
   if (!state.currentUser) return bridge.toast('Sign in to remove an entry.', 'warning');
   const post = state.posts.find(item => item.id === postId);
-  if (!post?.imagePath) return bridge.toast('Sample entries cannot be removed.', 'info');
+  if (!post?.imagePath) return bridge.toast('This entry is not stored in PicBattle.', 'info');
   try {
     await callApi('deletePost', { postId });
     state.posts = state.posts.filter(item => item.id !== postId);
@@ -744,7 +798,7 @@ function renderComments(post) {
     <div class="space-y-4">
       <div class="flex items-center justify-between"><h2 class="text-lg font-extrabold">Comments (${post.comments.length})</h2><button type="button" onclick="closeModal()" class="rounded-lg p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800"><i data-lucide="x" class="h-4 w-4"></i></button></div>
       <div class="max-h-60 space-y-2.5 overflow-y-auto">${post.comments.length ? post.comments.map(comment => `<div class="rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-800/70"><span class="font-bold text-[#7547F8]">@${escapeHtml(comment.user || comment.username)}</span><p class="mt-0.5 text-slate-700 dark:text-slate-300">${escapeHtml(comment.text)}</p></div>`).join('') : '<p class="text-sm text-slate-400">No comments yet — leave constructive feedback!</p>'}</div>
-      ${canComment ? `<form onsubmit="addComment(event,'${escapeHtml(post.id)}')" class="flex gap-2"><input id="new-comment" required maxlength="500" placeholder="Write a kind comment..." class="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-900" /><button class="grad-bg rounded-xl px-4 py-2 text-sm font-bold text-white">Post</button></form>` : '<p class="text-xs text-slate-500">Sign in to comment on live entries. Sample comments are read-only.</p>'}
+      ${canComment ? `<form onsubmit="addComment(event,'${escapeHtml(post.id)}')" class="flex gap-2"><input id="new-comment" required maxlength="500" placeholder="Write a kind comment..." class="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-900" /><button class="grad-bg rounded-xl px-4 py-2 text-sm font-bold text-white">Post</button></form>` : '<p class="text-xs text-slate-500">Sign in to comment on live entries.</p>'}
     </div>`);
 }
 
@@ -754,7 +808,7 @@ window.addComment = async function addLiveComment(event, postId) {
   const input = document.getElementById('new-comment');
   const text = input?.value.trim();
   if (!post || !text || !state.currentUser) return;
-  if (!post.imagePath) return bridge.toast('Sample entries are read-only.', 'info');
+  if (!post.imagePath) return bridge.toast('This entry is not stored in PicBattle.', 'info');
   try {
     const comment = await callApi('comment', { postId, text });
     post.comments.push({ ...comment, user: comment.username });

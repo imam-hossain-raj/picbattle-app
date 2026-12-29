@@ -1,13 +1,15 @@
 # PicBattle
 
-PicBattle is a responsive photography challenge and voting app based on the supplied HTML prototype. It includes a read-only sample gallery and a Firebase Spark-compatible implementation using Firebase Authentication and Cloud Firestore.
+PicBattle is a responsive photo and short-reel challenge app based on the supplied HTML prototype. Community content is hidden until a user has signed in with a verified Firebase account.
 
 ## What works on Firebase Spark
 
-- Email/password sign-up and sign-in with Firebase email-verification links.
+- Email/password sign-up and sign-in with Firebase email-verification links (Firebase sends a link, not a numeric email code).
 - Required phone contact field saved only in the signed-in user's private Firestore record; the number is not SMS-verified or shown publicly.
+- A searchable country-code and flag picker covering 249 calling-code entries, defaulting to Bangladesh (+880).
 - Challenge, entry, vote, like, comment, follow, profile, and admin data stored in Firestore.
-- JPEG photos are re-encoded in the browser and stored in Firestore as base64 data, capped at 650,000 characters per photo field.
+- JPEG photos are re-encoded in the browser and stored in Firestore as base64 data, capped at 650,000 characters per media field.
+- MP4/WebM reels are uploaded manually and capped at 320 KB so the base64 data stays under the Firestore document limit. Video metadata is not stripped.
 - Admin moderation, user blocking, and role changes are guarded by Firestore Security Rules, not by client-only role checks.
 - No Google sign-in, SMS, Firebase Storage, Cloud Functions, IP tracking, or external tracking services are used.
 
@@ -32,6 +34,8 @@ Sign up or sign in with the verified `mral3x000@gmail.com` account. Once PicBatt
 
 ## Android APK
 
+The country calling-code metadata is bundled from [staticdata.dev's countries dataset](https://staticdata.dev/datasets/countries/) (MIT license); only ISO code, country name, calling code, and flag are included.
+
 The Android app is a Capacitor wrapper around the same responsive interface, with a branded launcher icon and animated opening screen. Firebase Web Authentication and Firestore run in the WebView; Android Firebase configuration and signing SHA-1 are not needed for this email-only flow.
 
 For a local debug build, install JDK 21 and Android SDK Platform 37 / Build Tools 37.0.0, then run:
@@ -43,7 +47,7 @@ npx cap sync android
 android\gradlew.bat assembleDebug
 ```
 
-The APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. The **Build Android APK** GitHub Actions workflow also builds a debug APK; configure the five `VITE_FIREBASE_*` repository variables to bake in Firebase Web app configuration. Without them, the APK remains in sample-preview mode.
+The APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. The **Build Android APK** GitHub Actions workflow also builds a debug APK; configure the five `VITE_FIREBASE_*` repository variables to bake in Firebase Web app configuration. Without them, sign-in and community features remain unavailable and no sample gallery is shown.
 
 ## Build and tests
 

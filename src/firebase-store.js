@@ -1,3 +1,4 @@
+import { isValidPostMedia } from './media-validation.js';
 import {
   addDoc,
   collection,
@@ -345,8 +346,11 @@ export function createPicBattleStore(db, auth) {
   async function submitPost(payload) {
     const user = await requireActiveUser();
     const imageDataUrl = payload.imageDataUrl;
-    if (typeof imageDataUrl !== 'string' || !imageDataUrl.startsWith('data:image/jpeg;base64,') || imageDataUrl.length > 650000) {
-      fail('invalid-argument', 'The compressed JPEG must fit within PicBattle’s free Firestore photo limit.');
+    const mediaType = payload.mediaType === 'video' ? 'video' : 'image';
+    if (!isValidPostMedia(imageDataUrl, mediaType)) {
+      fail('invalid-argument', mediaType === 'video'
+        ? 'The MP4/WebM video must fit within PicBattle’s free Firestore reel limit.'
+        : 'The compressed JPEG must fit within PicBattle’s free Firestore photo limit.');
     }
     await ensureProfile(user);
     const postRef = doc(col(paths.posts));
@@ -374,6 +378,7 @@ export function createPicBattleStore(db, auth) {
         challengeId: challengeRef.id,
         category: challengeSnapshot.data().category,
         photoData: imageDataUrl,
+        mediaType,
         caption,
         hashtags,
         votes: 0,
@@ -392,6 +397,7 @@ export function createPicBattleStore(db, auth) {
       challengeId: challengeRef.id,
       category: '',
       image: imageDataUrl,
+      mediaType,
       imagePath: 'firestore',
       caption,
       hashtags,
