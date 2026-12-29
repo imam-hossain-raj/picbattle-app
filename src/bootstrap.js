@@ -245,14 +245,6 @@ async function refreshAuthState(user) {
     state.emailVerificationPending = false;
     state.phoneSaveError = '';
     makePreviewState();
-    try {
-      const data = await callApi('loadApp');
-      if (version !== authLoadVersion) return;
-      applyAppData(data, null);
-    } catch (error) {
-      if (version !== authLoadVersion) return;
-      showStatus(firebaseMessage(error), 'error');
-    }
     updateStatus();
     bridge.render();
     return;
